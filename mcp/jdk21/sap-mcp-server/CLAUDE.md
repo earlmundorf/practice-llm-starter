@@ -48,7 +48,7 @@ Each feature flow gets a directory under `docs/` with `context.md`, `components.
 
 This is the **2211-jdk21** line of the project: Java 21, Spring 6, Tomcat 10.1, Jakarta EE 10. `mcp/legacy/` holds the Java 17 / 2211 line.
 
-- **JDK:** Java 21 (`JAVA_HOME` must point at a 21 JDK; there is no checked-in `gradle.properties` pinning one).
+- **JDK:** Java 21 (SapMachine). `.sdkmanrc` pins `21.0.13.1-sapmchn`: run `sdk env install` once, then `sdk env` in this folder (or set `sdkman_auto_env=true`). Gradle uses `JAVA_HOME`; there is no checked-in `gradle.properties` pinning a JDK.
 - **Platform zip:** `core-customize/dependencies/hybris-commerce-suite-<commerceSuiteVersion>.zip`, matching `manifest.json` (`2211-jdk21.9`). The Integration Extension Pack is intentionally off until a 2211-jdk21-matched pack ships (see `build.gradle`).
 - **Code rules:** `jakarta.*` not `javax.*` for servlet/annotation imports; no `@Required` (removed in Spring 6). OAuth is Spring Authorization Server: password grant via `com.coremcp.oauth.PasswordGrantAuthenticationConverter`; OAuth clients need `public`/`requireProofKey`/redirect URIs (see `sampledatamcp/.../essentialdata-00-infrastructure.impex`).
 - **Tests:** `./scripts/junit-tenant-init.sh` once (and after `*-items.xml` changes), then `./scripts/test-unit.sh [ext]` / `./scripts/test-integration.sh [ext]`.
