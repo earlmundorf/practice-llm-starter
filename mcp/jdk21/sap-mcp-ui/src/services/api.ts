@@ -11,10 +11,14 @@ import type {
   AppliedVoucher,
   AppliedPromotion,
   VisualSearchResult,
+  KnowledgeEntry,
+  KnowledgeSearchResult,
 } from '../types';
 
-// OCC base URL from environment (e.g., /occ/v2/electronics)
-const OCC_BASE = import.meta.env.VITE_API_URL || '/occ/v2/electronics';
+// OCC base path — in local dev the Vite proxy forwards /occ → SAP Commerce,
+// so this should be a relative path (no origin). Override with VITE_OCC_BASE for
+// production deployments where the API origin differs from the UI origin.
+const OCC_BASE = import.meta.env.VITE_OCC_BASE || '/occ/v2/electronics';
 
 // ============================================
 // Auth Module — OAuth2 Resource Owner Password
@@ -121,24 +125,112 @@ const mapOccProduct = (occ: any): Product => ({
     || undefined,
 });
 
-const mapOccCartEntry = (entry: any): CartItem => ({
-  productId: entry.product?.code || '',
-  productName: entry.product?.name || '',
-  quantity: entry.quantity || 0,
-  price: entry.basePrice?.value ?? 0,
-  entryNumber: entry.entryNumber,
-});
+// OCC's /products/search, /carts, and /orders converters don't populate
+// `images` — that lives only on /products/{code}. Fetch image URLs for a
+// set of product codes in parallel, deduped, so repeats only hit OCC once.
+const fetchImageUrls = async (codes: string[]): Promise<Map<string, string | undefined>> => {
+  const unique = [...new Set(codes.filter(Boolean))];
+  const entries = await Promise.all(unique.map(async (code) => {
+    try {
+      const r = await fetch(`${OCC_BASE}/products/${code}?fields=code,images(FULL)`);
+      if (!r.ok) return [code, undefined] as const;
+      const j = await r.json();
+      const url = j.images?.find((i: { format?: string; url?: string }) => i.format === 'product')?.url
+        || j.images?.[0]?.url;
+      return [code, url] as const;
+    } catch { return [code, undefined] as const; }
+  }));
+  return new Map(entries);
+};
 
-const mapOccOrderEntry = (entry: any): OrderItem => ({
-  productId: entry.product?.code || '',
-  productName: entry.product?.name || '',
-  description: entry.product?.description || entry.product?.summary || undefined,
-  imageUrl: entry.product?.images?.find((img: any) => img.format === 'product')?.url
-    || entry.product?.images?.[0]?.url
-    || undefined,
-  quantity: entry.quantity || 0,
-  price: entry.basePrice?.value ?? entry.totalPrice?.value ?? 0,
-});
+const enrichWithImages = async (products: Product[]): Promise<Product[]> => {
+  const missing = products.filter(p => !p.imageUrl).map(p => p.id);
+  if (missing.length === 0) return products;
+  const urlByCode = await fetchImageUrls(missing);
+  return products.map(p => p.imageUrl ? p : { ...p, imageUrl: urlByCode.get(p.id) });
+};
+
+// In-place fill of OrderItem.imageUrl across one or more orders. Shares
+// a single dedup pass so repeated product codes across orders fetch once.
+const enrichOrderItemImages = async (orders: Order[]): Promise<void> => {
+  const missing = orders.flatMap(o => o.items).filter(i => !i.imageUrl).map(i => i.productId);
+  if (missing.length === 0) return;
+  const urlByCode = await fetchImageUrls(missing);
+  orders.forEach(o => o.items.forEach(i => {
+    if (!i.imageUrl) i.imageUrl = urlByCode.get(i.productId);
+  }));
+};
+
+const mapOccCartEntry = (entry: any): CartItem => {
+  const baseUnit = entry.basePrice?.value ?? 0;
+  const quantity = entry.quantity || 0;
+  const expectedFullTotal = baseUnit * quantity;
+  const entryTotalPrice = entry.totalPrice?.value;
+
+  let discountValue = 0;
+  if (Array.isArray(entry.discountValues) && entry.discountValues.length > 0) {
+    discountValue = entry.discountValues.reduce(
+      (sum: number, d: any) => sum + (d?.value ?? d?.appliedValue ?? 0),
+      0,
+    );
+  }
+  // Fallback: derive from the difference between line total and base * qty.
+  // Some OCC variants don't expose discountValues but do compute totalPrice post-discount.
+  if (discountValue === 0 && entryTotalPrice != null && entryTotalPrice < expectedFullTotal) {
+    discountValue = expectedFullTotal - entryTotalPrice;
+  }
+
+  return {
+    productId: entry.product?.code || '',
+    productName: entry.product?.name || '',
+    quantity,
+    price: baseUnit,
+    entryNumber: entry.entryNumber,
+    discountValue,
+    // Minimal Product shell so CartModal/Checkout can read item.product.imageUrl
+    // once enrichWithImages fills it in. OCC's cart converter doesn't include
+    // images on entry.product, so imageUrl starts undefined and gets enriched.
+    product: entry.product?.code ? {
+      id: entry.product.code,
+      name: entry.product.name || entry.product.code,
+      description: '',
+      price: baseUnit,
+      stockQuantity: 0,
+      imageUrl: undefined,
+    } : undefined,
+  };
+};
+
+const mapOccOrderEntry = (entry: any): OrderItem => {
+  const baseUnit = entry.basePrice?.value ?? 0;
+  const quantity = entry.quantity || 0;
+  const expectedFullTotal = baseUnit * quantity;
+  const entryTotalPrice = entry.totalPrice?.value;
+
+  let discountValue = 0;
+  if (Array.isArray(entry.discountValues) && entry.discountValues.length > 0) {
+    discountValue = entry.discountValues.reduce(
+      (sum: number, d: any) => sum + (d?.value ?? d?.appliedValue ?? 0),
+      0,
+    );
+  }
+  // Fallback: derive from the difference between line total and base * qty.
+  if (discountValue === 0 && entryTotalPrice != null && entryTotalPrice < expectedFullTotal) {
+    discountValue = expectedFullTotal - entryTotalPrice;
+  }
+
+  return {
+    productId: entry.product?.code || '',
+    productName: entry.product?.name || '',
+    description: entry.product?.description || entry.product?.summary || undefined,
+    imageUrl: entry.product?.images?.find((img: any) => img.format === 'product')?.url
+      || entry.product?.images?.[0]?.url
+      || undefined,
+    quantity,
+    price: baseUnit,
+    discountValue: discountValue > 0 ? discountValue : undefined,
+  };
+};
 
 const mapOccStatusDisplay = (statusDisplay: string | undefined): Order['status'] => {
   switch (statusDisplay?.toLowerCase()) {
@@ -178,6 +270,17 @@ const mapOccAddress = (occ: any): Address => ({
   postalCode: occ.postalCode || '',
   country: { isocode: occ.country?.isocode || 'US', name: occ.country?.name },
   defaultAddress: occ.defaultAddress || false,
+});
+
+const mapKnowledgeEntry = (raw: any): KnowledgeEntry => ({
+  uid: raw.uid,
+  category: raw.category,
+  title: raw.title,
+  summary: raw.summary,
+  body: raw.body,
+  tags: raw.tags ?? [],
+  priority: raw.priority,
+  imageUrl: raw.imageUrl,
 });
 
 /* eslint-enable @typescript-eslint/no-explicit-any */
@@ -268,8 +371,14 @@ export const api = {
       }));
     /* eslint-enable @typescript-eslint/no-explicit-any */
 
+    // OCC's /products/search converter doesn't populate images even with
+    // fields=FULL — that lives only on /products/{code}. Enrich each search
+    // hit in parallel with a tiny image-only fetch so listing cards render.
+    const baseProducts: Product[] = (data.products || []).map(mapOccProduct);
+    const enriched = await enrichWithImages(baseProducts);
+
     return {
-      products: (data.products || []).map(mapOccProduct),
+      products: enriched,
       pagination: {
         currentPage: data.pagination?.currentPage ?? 0,
         pageSize: data.pagination?.pageSize ?? pageSize,
@@ -345,11 +454,19 @@ export const api = {
     );
     if (!res.ok) throw new Error('Failed to fetch cart');
     const data = await res.json();
-    return {
-      items: (data.entries || []).map(mapOccCartEntry),
-      total: data.totalPrice?.value ?? 0,
-      cartCode,
-    };
+    const items = (data.entries || []).map(mapOccCartEntry) as CartItem[];
+    // Enrich embedded products with images — cart OCC response omits them.
+    const productsForEnrich = items
+      .map(i => i.product)
+      .filter((p): p is Product => Boolean(p));
+    if (productsForEnrich.length > 0) {
+      const enriched = await enrichWithImages(productsForEnrich);
+      const byId = new Map(enriched.map(p => [p.id, p]));
+      items.forEach(i => {
+        if (i.product) i.product = byId.get(i.product.id) ?? i.product;
+      });
+    }
+    return { items, total: data.totalPrice?.value ?? 0, cartCode };
   },
 
   addToCart: async (productId: string, quantity: number): Promise<void> => {
@@ -408,7 +525,9 @@ export const api = {
     );
     if (!res.ok) throw new Error('Failed to load orders');
     const data = await res.json();
-    return (data.orders || []).map(mapOccOrder);
+    const orders: Order[] = (data.orders || []).map(mapOccOrder);
+    await enrichOrderItemImages(orders);
+    return orders;
   },
 
   getOrder: async (orderId: string): Promise<Order> => {
@@ -417,7 +536,9 @@ export const api = {
     );
     if (!res.ok) throw new Error('Order not found');
     const data = await res.json();
-    return mapOccOrder(data);
+    const order = mapOccOrder(data);
+    await enrichOrderItemImages([order]);
+    return order;
   },
 
   // --- Addresses ---
@@ -508,14 +629,35 @@ export const api = {
       addressId = saved.id;
     }
 
-    const res = await authFetch(
-      `${OCC_BASE}/users/current/carts/${cartCode}/addresses/delivery?addressId=${addressId}`,
-      { method: 'PUT' }
-    );
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.errors?.[0]?.message || 'Failed to set delivery address');
-    }
+    // If the cart already has this address attached (matched by content), skip the PUT.
+    // Avoids an unnecessary round-trip on every checkout mount AND sidesteps
+    // JaloObjectNoLongerValidError when a stale PK reference can't be re-resolved by
+    // the PUT-by-id path on long-running Hybris sessions.
+    try {
+      const cartRes = await authFetch(`${OCC_BASE}/users/current/carts/${cartCode}?fields=DEFAULT`);
+      if (cartRes.ok) {
+        const cart = await cartRes.json();
+        const current = cart?.deliveryAddress;
+        const sameAddress = current
+          && current.line1 === address.line1
+          && (current.line2 ?? '') === (address.line2 ?? '')
+          && current.town === address.town
+          && current.postalCode === address.postalCode
+          && current.country?.isocode === address.country.isocode;
+        if (sameAddress) return;
+      }
+    } catch { /* fall through to PUT */ }
+
+    const putUrl = `${OCC_BASE}/users/current/carts/${cartCode}/addresses/delivery?addressId=${addressId}`;
+    const res = await authFetch(putUrl, { method: 'PUT' });
+    if (res.ok) return;
+
+    const body = await res.text().catch(() => '');
+    let errMsg = 'Failed to set delivery address';
+    try {
+      errMsg = JSON.parse(body)?.errors?.[0]?.message || errMsg;
+    } catch { /* not json */ }
+    throw new Error(errMsg);
   },
 
   setCartDeliveryMode: async (modeCode: string): Promise<void> => {
@@ -580,13 +722,46 @@ export const api = {
       (promos || []).map((p: any) => ({
         description: p.description || p.promotion?.description || p.promotion?.name || p.promotion?.code || '',
         promotionCode: p.promotion?.code,
+        promotionType: p.promotion?.promotionType,
+        consumedEntries: Array.isArray(p.consumedEntries)
+          ? p.consumedEntries
+              .map((c: any) => c?.orderEntryNumber)
+              .filter((n: any) => typeof n === 'number')
+          : undefined,
       }));
+
+    // Rule-engine promos all share promotionType="Rule Based Promotion", so the only reliable
+    // type signal is the discount math itself: product-level promos drop the consumed entry's
+    // adjustedUnitPrice below the entry's basePrice; order- and shipping-level promos leave it
+    // unchanged. Build an entryNumber → basePrice lookup and classify on that.
+    const entryBasePrice = new Map<number, number>();
+    (data.entries || []).forEach((e: any) => {
+      if (typeof e.entryNumber === 'number') {
+        entryBasePrice.set(e.entryNumber, e.basePrice?.value ?? 0);
+      }
+    });
+
+    const isProductLevelPromo = (p: any): boolean => {
+      if (!Array.isArray(p?.consumedEntries) || p.consumedEntries.length === 0) return false;
+      return p.consumedEntries.some((c: any) => {
+        const base = entryBasePrice.get(c?.orderEntryNumber);
+        const adjusted = c?.adjustedUnitPrice;
+        return typeof base === 'number'
+          && typeof adjusted === 'number'
+          && adjusted < base - 0.001;
+      });
+    };
+
+    const rawAll: any[] = [
+      ...(data.appliedOrderPromotions || []),
+      ...(data.appliedProductPromotions || []),
+    ];
     /* eslint-enable @typescript-eslint/no-explicit-any */
 
     return {
       appliedVouchers,
-      appliedOrderPromotions: mapPromotions(data.appliedOrderPromotions),
-      appliedProductPromotions: mapPromotions(data.appliedProductPromotions),
+      appliedOrderPromotions: mapPromotions(rawAll.filter((p) => !isProductLevelPromo(p))),
+      appliedProductPromotions: mapPromotions(rawAll.filter(isProductLevelPromo)),
       potentialOrderPromotions: mapPromotions(data.potentialOrderPromotions),
       potentialProductPromotions: mapPromotions(data.potentialProductPromotions),
       totalDiscounts: data.totalDiscounts?.value ?? 0,
@@ -688,6 +863,17 @@ export const api = {
     };
   },
 
+  getAgentCapabilities: async (): Promise<{ vision: boolean }> => {
+    try {
+      const res = await authFetch(`${OCC_BASE}/agent/capabilities`);
+      if (!res.ok) return { vision: false };
+      const data = await res.json();
+      return { vision: Boolean(data?.vision) };
+    } catch {
+      return { vision: false };
+    }
+  },
+
   cancelOrder: async (orderId: string): Promise<void> => {
     // Get order details to find entries for cancellation
     const order = await api.getOrder(orderId);
@@ -712,6 +898,32 @@ export const api = {
       const error = await res.json().catch(() => ({}));
       throw new Error(error.errors?.[0]?.message || 'Failed to cancel order');
     }
+  },
+
+  // --- Knowledge Base (public /info/*; no auth) ---
+
+  searchKnowledge: async (
+    opts: { q?: string; category?: string; pageSize?: number } = {},
+  ): Promise<KnowledgeSearchResult> => {
+    const params = new URLSearchParams();
+    if (opts.q) params.set('q', opts.q);
+    if (opts.category) params.set('category', opts.category);
+    if (opts.pageSize != null) params.set('pageSize', String(opts.pageSize));
+
+    const res = await fetch(`${OCC_BASE}/info/search?${params}`, { cache: 'no-store' });
+    // KB is non-critical chrome — degrade quietly rather than throwing.
+    if (!res.ok) return { results: [], count: 0 };
+
+    const data = await res.json();
+    const results = (data.results ?? []).map(mapKnowledgeEntry);
+    return { results, count: data.count ?? results.length };
+  },
+
+  getKnowledgeEntry: async (uid: string): Promise<KnowledgeEntry | null> => {
+    const res = await fetch(`${OCC_BASE}/info/${encodeURIComponent(uid)}`, { cache: 'no-store' });
+    // null on 404 (and any non-OK) — missing entries must not throw.
+    if (!res.ok) return null;
+    return mapKnowledgeEntry(await res.json());
   },
 };
 

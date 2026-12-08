@@ -1,13 +1,14 @@
 import { useState, useEffect } from 'react';
-import { useSearchParams, Link, useLocation, useNavigate } from 'react-router-dom';
+import { useSearchParams, useParams, Link, useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../services/api';
 import type { Order, OrderItem, Product } from '../types';
 
 export const OrderConfirmation = () => {
   const [searchParams] = useSearchParams();
+  const { orderId: orderIdFromPath } = useParams<{ orderId: string }>();
   const location = useLocation();
   const navigate = useNavigate();
-  const orderId = searchParams.get('orderId');
+  const orderId = orderIdFromPath ?? searchParams.get('orderId');
   const isNew = searchParams.get('new') === '1';
   const fromChat = sessionStorage.getItem('thinkshop_from_chat') === 'true';
   const [order, setOrder] = useState<Order | null>(location.state?.order || null);
@@ -190,14 +191,24 @@ export const OrderConfirmation = () => {
                           className="hover:bg-gray-50 dark:hover:bg-gray-700 cursor-pointer"
                         >
                           <td className="px-4 py-3">
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-3">
                               <svg
-                                className={`w-3 h-3 text-gray-400 transition-transform ${expandedItem === idx ? 'rotate-90' : ''}`}
+                                className={`w-3 h-3 text-gray-400 transition-transform flex-shrink-0 ${expandedItem === idx ? 'rotate-90' : ''}`}
                                 fill="currentColor"
                                 viewBox="0 0 20 20"
                               >
                                 <path fillRule="evenodd" d="M7.293 14.707a1 1 0 010-1.414L10.586 10 7.293 6.707a1 1 0 011.414-1.414l4 4a1 1 0 010 1.414l-4 4a1 1 0 01-1.414 0z" clipRule="evenodd" />
                               </svg>
+                              {item.imageUrl ? (
+                                <img
+                                  src={item.imageUrl}
+                                  alt={item.productName}
+                                  loading="lazy"
+                                  className="w-12 h-12 object-cover rounded-md flex-shrink-0"
+                                />
+                              ) : (
+                                <div className="w-12 h-12 bg-gray-100 dark:bg-gray-700 rounded-md flex-shrink-0" />
+                              )}
                               <span className="text-blue-600 dark:text-blue-400 hover:underline font-medium">
                                 {item.productName}
                               </span>
@@ -207,10 +218,28 @@ export const OrderConfirmation = () => {
                             {item.quantity}
                           </td>
                           <td className="px-4 py-3 text-gray-700 dark:text-gray-300">
-                            ${item.price.toFixed(2)}
+                            {item.discountValue ? (
+                              <span className="flex flex-col">
+                                <span className="line-through text-gray-400 text-xs">${item.price.toFixed(2)}</span>
+                                <span className="text-green-600 dark:text-green-400">
+                                  ${((item.price * item.quantity - item.discountValue) / item.quantity).toFixed(2)}
+                                </span>
+                              </span>
+                            ) : (
+                              <span>${item.price.toFixed(2)}</span>
+                            )}
                           </td>
                           <td className="px-4 py-3 text-gray-700 dark:text-gray-300 font-semibold">
-                            ${(item.price * item.quantity).toFixed(2)}
+                            {item.discountValue ? (
+                              <span className="flex flex-col">
+                                <span className="line-through text-gray-400 text-xs">${(item.price * item.quantity).toFixed(2)}</span>
+                                <span className="text-green-600 dark:text-green-400">
+                                  ${(item.price * item.quantity - item.discountValue).toFixed(2)}
+                                </span>
+                              </span>
+                            ) : (
+                              <span>${(item.price * item.quantity).toFixed(2)}</span>
+                            )}
                           </td>
                         </tr>
                         {expandedItem === idx && (

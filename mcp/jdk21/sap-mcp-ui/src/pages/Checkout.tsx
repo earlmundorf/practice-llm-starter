@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { auth, api, cartUtils } from '../services/api';
 import { AddressSelector } from '../components/AddressSelector';
@@ -52,43 +52,32 @@ export const Checkout = ({ embedded, onBack, onOrderPlaced }: CheckoutProps = {}
   const [couponError, setCouponError] = useState('');
   const [couponLoading, setCouponLoading] = useState(false);
   const [appliedVouchers, setAppliedVouchers] = useState<AppliedVoucher[]>([]);
-  const [appliedPromotions, setAppliedPromotions] = useState<AppliedPromotion[]>([]);
+  const [appliedOrderPromotions, setAppliedOrderPromotions] = useState<AppliedPromotion[]>([]);
+  const [appliedProductPromotions, setAppliedProductPromotions] = useState<AppliedPromotion[]>([]);
   const [potentialPromotions, setPotentialPromotions] = useState<AppliedPromotion[]>([]);
   const [totalDiscounts, setTotalDiscounts] = useState(0);
   const [serverTotal, setServerTotal] = useState<number | null>(null);
-  const [serverSubTotal, setServerSubTotal] = useState<number | null>(null);
   const [serverDeliveryCost, setServerDeliveryCost] = useState<number | null>(null);
 
-  useEffect(() => {
-    loadCheckoutData();
-
-    const handleCartUpdate = () => loadCheckoutData();
-    window.addEventListener('cartUpdated', handleCartUpdate);
-    return () => window.removeEventListener('cartUpdated', handleCartUpdate);
-  }, []);
-
-  const loadPromotionData = async () => {
+  const loadPromotionData = useCallback(async () => {
     try {
       const promoData = await api.getCartPromotions();
       setAppliedVouchers(promoData.appliedVouchers);
-      setAppliedPromotions([
-        ...promoData.appliedOrderPromotions,
-        ...promoData.appliedProductPromotions,
-      ]);
+      setAppliedOrderPromotions(promoData.appliedOrderPromotions);
+      setAppliedProductPromotions(promoData.appliedProductPromotions);
       setPotentialPromotions([
         ...promoData.potentialOrderPromotions,
         ...promoData.potentialProductPromotions,
       ]);
       setTotalDiscounts(promoData.totalDiscounts);
       setServerTotal(promoData.totalPrice);
-      setServerSubTotal(promoData.subTotal);
       setServerDeliveryCost(promoData.deliveryCost);
     } catch {
       // Non-critical — promotions display is optional
     }
-  };
+  }, []);
 
-  const loadCheckoutData = async () => {
+  const loadCheckoutData = useCallback(async () => {
     try {
       if (auth.isLoggedIn()) {
         const [user, addrs, cartData] = await Promise.all([
@@ -124,7 +113,15 @@ export const Checkout = ({ embedded, onBack, onOrderPlaced }: CheckoutProps = {}
     } finally {
       setLoading(false);
     }
-  };
+  }, [loadPromotionData]);
+
+  useEffect(() => {
+    loadCheckoutData();
+
+    const handleCartUpdate = () => loadCheckoutData();
+    window.addEventListener('cartUpdated', handleCartUpdate);
+    return () => window.removeEventListener('cartUpdated', handleCartUpdate);
+  }, [loadCheckoutData]);
 
   // Fetch delivery modes when address is selected
   useEffect(() => {
@@ -153,7 +150,7 @@ export const Checkout = ({ embedded, onBack, onOrderPlaced }: CheckoutProps = {}
     };
 
     fetchModes();
-  }, [selectedAddress]);
+  }, [selectedAddress, loadPromotionData]);
 
   const handleSelectAddress = (addr: Address) => {
     setSelectedAddress(addr);
@@ -601,14 +598,32 @@ export const Checkout = ({ embedded, onBack, onOrderPlaced }: CheckoutProps = {}
                 <>
                   <div className="space-y-3 mb-6">
                     {cart.map((item, idx) => {
-                      const itemTotal = item.price * item.quantity;
+                      const originalTotal = item.price * item.quantity;
+                      const lineDiscount = item.discountValue ?? 0;
+                      const discountedTotal = Math.max(0, originalTotal - lineDiscount);
+                      const isDiscounted = lineDiscount > 0;
+                      const linePromos = item.entryNumber != null
+                        ? appliedProductPromotions.filter(
+                            (p) => p.consumedEntries?.includes(item.entryNumber as number),
+                          )
+                        : [];
                       return (
                         <div
                           key={idx}
                           className="p-4 bg-gray-50 dark:bg-gray-700 rounded-lg border border-gray-200 dark:border-gray-600"
                         >
-                          <div className="flex justify-between items-start mb-2">
-                            <div className="flex-1">
+                          <div className="flex justify-between items-start mb-2 gap-3">
+                            {item.product?.imageUrl ? (
+                              <img
+                                src={item.product.imageUrl}
+                                alt={item.productName}
+                                loading="lazy"
+                                className="w-14 h-14 object-cover rounded-md flex-shrink-0"
+                              />
+                            ) : (
+                              <div className="w-14 h-14 bg-gray-100 dark:bg-gray-600 rounded-md flex-shrink-0" />
+                            )}
+                            <div className="flex-1 min-w-0">
                               <h4 className="font-semibold text-gray-900 dark:text-white">
                                 {item.productName}
                               </h4>
@@ -616,23 +631,41 @@ export const Checkout = ({ embedded, onBack, onOrderPlaced }: CheckoutProps = {}
                                 Product: {item.productId}
                               </p>
                             </div>
-                            <span className="font-bold text-gray-900 dark:text-white">
-                              ${itemTotal.toFixed(2)}
-                            </span>
+                            <div className="text-right">
+                              {isDiscounted && (
+                                <span className="block text-xs text-gray-500 dark:text-gray-400 line-through">
+                                  ${originalTotal.toFixed(2)}
+                                </span>
+                              )}
+                              <span
+                                className={`font-bold ${
+                                  isDiscounted
+                                    ? 'text-green-600 dark:text-green-400'
+                                    : 'text-gray-900 dark:text-white'
+                                }`}
+                              >
+                                ${discountedTotal.toFixed(2)}
+                              </span>
+                            </div>
                           </div>
                           <div className="flex justify-between items-center text-sm">
                             <span className="text-gray-600 dark:text-gray-400">
                               ${item.price.toFixed(2)} x {item.quantity}
                             </span>
                           </div>
+                          {isDiscounted && linePromos.length > 0 && (
+                            <div className="mt-2 text-xs text-green-700 dark:text-green-300">
+                              {linePromos.map((p) => p.description).join(' · ')}
+                            </div>
+                          )}
                         </div>
                       );
                     })}
                   </div>
-                  {/* Applied Promotions */}
-                  {appliedPromotions.length > 0 && (
+                  {/* Applied Order-Level Promotions (product-level promos appear inline on each line) */}
+                  {appliedOrderPromotions.length > 0 && (
                     <div className="mb-4 space-y-1">
-                      {appliedPromotions.map((promo, idx) => (
+                      {appliedOrderPromotions.map((promo, idx) => (
                         <div
                           key={idx}
                           className="flex items-start gap-2 text-sm text-green-700 dark:text-green-300 bg-green-50 dark:bg-green-900/40 rounded-lg px-3 py-2"
@@ -668,7 +701,7 @@ export const Checkout = ({ embedded, onBack, onOrderPlaced }: CheckoutProps = {}
                         Subtotal ({cart.reduce((sum, item) => sum + item.quantity, 0)} items):
                       </span>
                       <span className="text-sm font-semibold text-gray-900 dark:text-white">
-                        ${(serverSubTotal !== null ? serverSubTotal : subtotal).toFixed(2)}
+                        ${subtotal.toFixed(2)}
                       </span>
                     </div>
                     {selectedMode && deliveryModes.length > 0 && (

@@ -4,16 +4,18 @@ An SAP Commerce (Hybris) 22.11 extension that implements a [Model Context Protoc
 
 ## Features
 
-- **MCP Protocol:** Full JSON-RPC implementation with tool registration and session management
-- **Commerce Tools:** Product search, cart management, checkout flow, order history, customer lookup
-- **Agent Service:** OpenAI-powered agent with MCP tool access for autonomous commerce operations
-- **Sample Data:** Complete electronics catalog with 10 products, pricing, stock, customers, and orders
-- **Solr Search:** Full-text product search with facets, price ranges, and sort options
+- **MCP Protocol:** Full JSON-RPC 2.0 implementation — 19 commerce tools, DB-persisted cluster-safe sessions (survive restarts and multi-node routing), tool registration
+- **Commerce Tools:** Product search (keyword + category facets), cart and voucher management, checkout flow, order history, customer lookup, promotions, knowledge base
+- **Agent Service:** Multi-provider LLM agent (OpenAI / Anthropic / OpenAI-compatible) with tool calling, SSE streaming, transient-failure retry, and per-user rate limiting
+- **Visual Search:** Vision-model image analysis with 3-tier catalog matching
+- **Sample Data:** Electronics + merch catalog (21 products incl. an out-of-stock edge case), categories, pricing, stock, images, customers, orders, knowledge base, promotions
+- **Solr Search:** Full-text product + knowledge search with category/price/stock facets and sort options
 - **Gradle Build:** Full lifecycle management via the SAP Commerce Gradle Plugin (no `ant` or `setantenv.sh` needed)
+- **Governance:** [SECURITY.md](SECURITY.md) (secrets policy + production checklist), [docs/adr/](docs/adr/) (architecture decisions), [docs/review/](docs/review/) (architecture review + improvement plan), end-to-end smoke test (`scripts/smoke-test.sh`)
 
 ## Prerequisites
 
-- **Java 17** (SAP Commerce 22.11 requirement) — managed via `gradle.properties`
+- **Java 17** (SAP Commerce 22.11 requirement) — pinned in `core-customize/.sdkmanrc` (SDKMAN resolves it to `JAVA_HOME`)
 - **MySQL 8.0** running locally (or Docker)
 - **SAP Commerce 2211 ZIP** + Integration Extension Pack placed in `core-customize/dependencies/`
   - Rename to Maven convention: `hybris-commerce-suite-<version>.zip` and `hybris-commerce-integrations-<version>.zip`
@@ -43,16 +45,19 @@ cd core-customize
 # 6. Set up promotions
 ./scripts/setup-promotions.sh
 ./gradlew groovy -Pfile=scripts/publish-promotions.groovy -Pcommit=true
+
+# 7. Verify everything end to end (22 checks: OAuth, MCP, search, cart, agent, KB)
+./scripts/smoke-test.sh
 ```
 
 ## Repository Structure
 
 ```
-sap-mcp-server-g/
+sap-mcp-server/
 ├── core-customize/
 │   ├── build.gradle                  # Gradle build config (all tasks defined here)
 │   ├── settings.gradle
-│   ├── gradle.properties             # Java 17 path (SDKMAN)
+│   ├── .sdkmanrc                     # Pinned JDK (SDKMAN → JAVA_HOME)
 │   ├── gradlew / gradlew.bat        # Gradle wrapper
 │   ├── manifest.json                 # CCv2 build configuration
 │   ├── dev-config/                   # Project config (overlaid onto hybris/config)
@@ -72,8 +77,9 @@ sap-mcp-server-g/
 │   │   ├── index-solr.groovy
 │   │   ├── setup-promotions.sh      # Create promotions
 │   │   ├── publish-promotions.groovy # Publish promotions to Drools
-│   │   ├── mcp-stdio-bridge.py
-│   │   └── test-mcp-e2e.py
+│   │   ├── mcp-stdio-bridge.py      # Stdio↔HTTP bridge for MCP clients (.mcp.json)
+│   │   ├── smoke-test.sh            # 21-check end-to-end suite vs live server
+│   │   └── test-mcp-e2e.py          # Protocol-level MCP e2e (incl. session DELETE)
 │   └── hybris/
 │       ├── bin/custom/               # Custom extensions (checked in)
 │       └── config/                   # Generated — do not check in
@@ -94,9 +100,11 @@ All commands run from `core-customize/`.
 | `./gradlew bootstrapPlatform` | Unpack commerce ZIPs, install DB driver, set up config |
 | `./gradlew setupConfig` | Regenerate config (platform defaults + dev-config overlay) |
 | `./gradlew cleanAll` | Wipe everything except `hybris/bin/custom`, `dev-config`, `dependencies`, `scripts` |
-| `./gradlew yclean yall` | Clean build (ant clean all) |
+| `./gradlew yclean yall` | Clean build of everything (ant clean all) |
+| `./gradlew yclean ybuild` | Clean build — the day-to-day command after code changes (always pair with `yclean`; incremental builds silently skip recompiles in this project) |
+| `./gradlew buildCustomExtensions` | Fast incremental build of custom extensions only — subject to the same stale-class hazard; prefer `yclean ybuild` when correctness matters |
 | `./gradlew yinitialize` | Initialize database (destroys existing data) |
-| `./gradlew yupdatesystem` | Update system (preserves data, applies schema changes) |
+| `./gradlew yupdatesystem` | Update system (preserves data, applies schema changes) — run with the server **stopped** |
 
 ### Server
 
@@ -116,6 +124,17 @@ All commands run from `core-customize/`.
 | `./gradlew groovy -Pfile=<path> [-Pcommit=true]` | Run Groovy script via HAC |
 | `./gradlew impex -Pfile=<path>` | Run ImpEx import via HAC |
 | `./gradlew flexquery -Pfile=<path\|query> [-PmaxResults=50]` | Run FlexibleSearch query via HAC |
+
+### Testing
+
+| Command | Purpose |
+|---------|---------|
+| `./gradlew testCustomExtensions` | Unit tests for all custom extensions (stop the server first — the junit tenant kills the live Solr) |
+| `ant integrationtests -Dtestclasses.extensions=coremcp` | Scoped integration tests — run from `hybris/bin/platform` after `. ./setantenv.sh`. Don't use `./gradlew yintegrationtests` with `-D` flags: the plugin drops them and runs the whole platform suite |
+| `./scripts/smoke-test.sh` | 21-check end-to-end suite against the live server (OAuth, MCP, search, cart, agent + live LLM call) |
+| `python3 scripts/test-mcp-e2e.py` | Protocol-level MCP e2e: OAuth → initialize → tools/list → tools/call → session DELETE |
+
+After an `*-items.xml` change, re-initialize the junit tenant once (`ant yunitinit`) or integration tests fail with `type code '...' invalid`.
 
 ## MCP Server Endpoints
 

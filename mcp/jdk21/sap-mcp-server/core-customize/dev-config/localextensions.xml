@@ -92,6 +92,7 @@
     <!-- Custom extensions -->
     <extension name="sampledatamcp"/>
     <extension name="coremcp"/>
+    <extension name="ucpcommerce"/>
 
   </extensions>
 </hybrisconfig>

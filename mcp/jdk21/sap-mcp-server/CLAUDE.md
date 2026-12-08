@@ -1,164 +1,55 @@
-# CLAUDE.md
+# CLAUDE.md — SAP Commerce backend
 
-This is the root configuration file for [Claude Code](https://claude.ai/code) in this SAP Commerce (Hybris) project. It teaches Claude how to build, run, test, and extend the platform — so it can assist effectively from the first message.
+Root config for [Claude Code](https://claude.com/claude-code) in an **SAP Commerce Cloud (Hybris)** project (CCv2 layout). Teaches Claude how to build, run, test, and extend the platform, and points to the skills that carry the domain expertise.
 
-## What This Project Is
+## Configuration is driven by `working-docs/config.json`
 
-An SAP Commerce MCP (Model Context Protocol) server extension, structured for CCv2 (Commerce Cloud v2) deployment. The Commerce Suite version is defined in `core-customize/manifest.json` (`commerceSuiteVersion`).
-- **Backend:** Custom OCC extension (`coremcp`) providing an MCP server for AI agent integration
-- **Data:** Solr-indexed product catalog, OAuth2 auth, sample customers and orders
-- **Layout:** CCv2-compliant repository structure with `core-customize/` root
+This kit is **config-driven**, the same way `rice-qrspi` works. The QRSPI stages never hardcode build commands — they resolve **verbs** (`BUILD`, `TYPE_SYSTEM_UPDATE`, `UNIT_TEST`, `IMPEX_IMPORT`, `SERVER_RESTART`, …) from `working-docs/config.json`.
 
-## CCv2 Repository Structure
-
-This project follows the SAP Commerce Cloud v2 mandatory layout:
-
-```
-sap-mcp-server-g/
-├── core-customize/                    # CCv2 root — cloud builds start here
-│   ├── manifest.json                  # Build/deployment configuration
-│   └── hybris/
-│       ├── bin/custom/
-│       │   ├── coremcp/               # MCP server extension
-│       │   └── sampledatamcp/         # Sample data extension
-│       └── config/
-│           ├── localextensions.xml    # Active extension declarations
-│           ├── local.properties       # Runtime configuration
-│           └── solr/                  # Solr server configuration
-├── docs/                              # Development guides
-├── .claude/skills/                    # Claude Code domain skills
-├── CLAUDE.md                          # This file
-└── README.md
-```
-
-The `manifest.json` declares the Commerce version and references config files. The cloud build system downloads the platform and modules automatically — they are not in the repository.
-
-## How This Project Is Documented
-
-| Layer | Location | Purpose |
-|-------|----------|---------|
-| **CLAUDE.md** (this file) | Project root | Commands, rules, paths — everything Claude needs to operate |
-| **Skills** | `.claude/skills/` | Domain expertise that activates contextually (SAP Commerce dev, code review) |
-| **Project docs** | `docs/` | Generic patterns: extension setup, new feature walkthrough, checklists |
-| **Extension docs** | `core-customize/hybris/bin/custom/coremcp/docs/` | MCP server architecture, endpoints, tools, protocol |
-| **Gradle tasks** | `core-customize/gradlew` | Server lifecycle, HAC console, and build operations (see Commands below) |
-
-## Commands
-
-All commands run from `core-customize/` using `./gradlew`.
-
-### First-Time Setup
-
-See `docs/getting-started.md` for the full walkthrough. Summary:
-
-1. **Install Java 17** (SDKMAN: `sdk install java 17.0.12-oracle`)
-2. **Start MySQL** (Docker or native — see getting-started.md)
-3. **Download SAP Commerce ZIPs** from SAP Software Download Center and place in `core-customize/dependencies/`:
-   - `hybris-commerce-suite-<version>.zip` (SAP Commerce Suite)
-   - `hybris-commerce-integrations-<version>.zip` (Integration Extension Pack)
-
-   The version should match `commerceSuiteVersion` in `core-customize/manifest.json`.
-4. **Bootstrap, build, initialize, start:**
-   ```bash
-   cd core-customize
-   ./gradlew bootstrapPlatform    # Unpack ZIPs, install MySQL driver, generate config
-   ./gradlew yclean yall           # Build all extensions
-   ./gradlew yinitialize           # Initialize database + load sample data
-   ./gradlew startServer           # Start the server
-   ./scripts/index-solr.sh         # Index Solr (required for product search)
-   ./scripts/setup-promotions.sh   # Create promotions
-   ./gradlew groovy -Pfile=scripts/publish-promotions.groovy -Pcommit=true  # Publish to Drools
-   ```
-
-### Server Lifecycle
-
-| Command | When to Use |
-|---------|-------------|
-| `./gradlew stopServer startServer` | Quick restart (no build) |
-| `./gradlew ybuild stopServer startServer` | After Java source changes |
-| `./gradlew ybuild stopServer startServer yupdatesystem` | After `*-items.xml` changes (preserves data) |
-| `./gradlew ybuild stopServer startServer` | After `*-beans.xml` changes |
-| `./gradlew yclean yall yinitialize` | Full data reset (**destroys all data**) |
-
-### HAC Console
-
-| Command | Purpose |
-|---------|---------|
-| `./gradlew flexquery -Pfile=<path>` | Run FlexibleSearch queries |
-| `./gradlew groovy -Pfile=<path> [-Pcommit=true]` | Execute Groovy scripts — rollback by default |
-| `./gradlew impex -Pfile=<path>` | Run ImpEx imports |
-
-**Tip:** For complex multi-line input, write to a temp file first (e.g., `/tmp/query.sql`) then pass the file path.
-
-### Testing
-
-Tests run via direct ant, **not** Gradle. The `sap.commerce.build` Gradle plugin (5.0.2) silently ignores `-Dtestclasses.extensions=` and runs the full ~11000-test platform suite regardless. Direct ant honors the filter and runs only the requested extensions.
-
+**On first setup:** copy the starter profile over the template, then adjust:
 ```bash
-./scripts/junit-tenant-init.sh                       # ONCE: create junit_* tenant schema
-./scripts/test-unit.sh                                # default: coremcp,sampledatamcp
-./scripts/test-unit.sh coremcp                        # one extension
-./scripts/test-integration.sh                         # default: coremcp,sampledatamcp
-./scripts/test-integration.sh coremcp                 # one extension
+cp working-docs/profiles/sap-commerce.json working-docs/config.json
+# then set <ext> to your extension(s); if you build with ant, set buildTool=ant and swap the verbs (documented in the profile)
 ```
+The profile ships with **both build tools**: `gradle` (default, `./gradlew …`) and an `ant` swap (`setantenv.sh` + `ant …`), so it fits CCv2 gradle-wrapper repos **and** raw-ant on-prem repos.
 
-**Re-run `junit-tenant-init.sh`** any time `*-items.xml` changes (after `yall + yupdatesystem` against master, the junit tenant needs the same type-system update). Or run `cd hybris/bin/platform && source ./setantenv.sh && ant yunitupdate` for an in-place update without full re-init.
+## Critical rules
 
-**Reports:** per-class XML at `core-customize/hybris/temp/hybris/junit/TEST-*.xml`; HTML summary at `core-customize/hybris/log/junit/index.html`.
+1. Never modify `gensrc/`, `platform/`, or OOTB modules — override in custom extensions.
+2. Use the Spring **alias pattern** (`defaultMyBean` → `myBean`); interfaces + `Default*` impls in `impl/`.
+3. OCC **Data/WsDTO** classes are generated from `*-beans.xml` — never hand-write them.
+4. Always **`yclean` before `ybuild`** — incremental Java compile is unreliable and leaves stale `.class` on green builds.
+5. Run **`yupdatesystem` and all tests with the server stopped** (JMX restart fails; junit tenant shares Solr :8983).
+6. **Scope tests to custom extensions**; use the ant form (`-Dtestclasses.extensions=<ext>`), not the gradle passthrough (it drops `-D`).
+7. Store secrets in env vars, never in code.
 
-## Key Paths
+## Skills (`.claude/skills/`)
 
-| Path | Purpose |
-|------|---------|
-| `core-customize/manifest.json` | CCv2 build configuration |
-| `core-customize/hybris/bin/custom/coremcp/` | MCP server extension |
-| `core-customize/hybris/config/localextensions.xml` | Active extension declarations |
-| `core-customize/hybris/config/local.properties` | Local configuration overrides |
-| `docs/` | Generic development guides and patterns |
-| `core-customize/gradlew` | Gradle wrapper — all build/server/HAC commands |
-| `.claude/skills/` | Claude Code skills for SAP Commerce |
+| Skill | Use it for |
+|---|---|
+| **`qrspi`** | The governed 7-stage workflow (Ticket → Research → Design → Structure → Plan → Implement → Validate) with human gates at Design/Structure/Validate. Entry point: `/cq:go <TICKET> [tier]`. Stack-neutral — this project's specifics live in `working-docs/config.json`. |
+| **`sap-commerce`** | Core dev assistant — type system, ImpEx, FlexibleSearch, Spring, OCC, layered architecture, build/deploy. |
+| **`sap-best-practices`** | Commerce code review — layer separation, Spring wiring, OCC conventions, performance. |
+| **`java-best-practices`** | General Java review (Effective Java / Pragmatic Programmer). |
+| **`impex`** | ImpEx specialist — syntax, header modes, catalog versioning, ordering; includes lint + HAC-import scripts. |
+| **`sap-commerce-migrate-j21`** | Migration to Java 21 + Spring 6 + Tomcat 10.1 / Jakarta EE 10 (2211-jdk21.x). |
 
-## Critical Rules
+**QRSPI grounding rule (every stage):** documents state only *verified* facts (with `file:line`); unknowns are flagged as open questions or `unconfirmed` and clarified, **not** guessed. No editorializing, no tangential padding — comprehensive on what the work needs, and readable. Unverified detail seeds hallucinations.
 
-1. **Never modify `gensrc/`** — auto-generated from `*-items.xml` and `*-beans.xml`, overwritten on build
-2. **Never modify platform or modules** — they are downloaded by CCv2; override behavior in custom extensions
-3. **Use the alias pattern** for Spring beans: define `defaultMyBean`, alias to `myBean`
-4. **Define interfaces** for services, facades, DAOs — implementations in `impl/` subpackage with `Default*` prefix
-5. **DTOs are generated** from `*-beans.xml` — never hand-write these classes
-6. **After `*-items.xml` changes**: `./gradlew ybuild stopServer startServer yupdatesystem`
-7. **After `*-beans.xml` changes**: `./gradlew ybuild stopServer startServer`
-8. **After Java source changes**: `./gradlew ybuild stopServer startServer`
-9. **Register new extensions** in `core-customize/hybris/config/localextensions.xml` before building
+**The `qrspi` skill is installed, not edited.** `.claude/skills/qrspi/` and `.claude/commands/cq/` are written by the QRSPI kit installer (`qrspi-kit/install.sh <profile>`, or `install.ps1` on Windows) and replaced wholesale on update — a stage edited in place is lost and makes `/cq` behave differently here than elsewhere. To change the workflow, edit `qrspi-kit/skills/qrspi/commands/` and re-install. `.claude/skills/qrspi/.installed-from` records which profile and kit version produced this copy (here: `sap-commerce-gradle`).
 
-## Extension: coremcp
+**What's yours:** `working-docs/config.json` (verbs, research layers, protected paths, Jira mode) and `working-docs/findings/` (what past tickets taught — stage 1 loads the relevant ones, stage 7 writes new ones and proposes promotions).
 
-The `coremcp` extension provides:
-- **MCP server:** JSON-RPC protocol implementation for AI agent integration
-- **Tool handlers:** Product search, cart management, checkout, order history, customer lookup
-- **Agent service:** OpenAI-powered agent with MCP tool access
-- **ImpEx data:** OAuth clients, catalog, products, pricing, stock, customers, orders, delivery/payment modes, base store/site
-- **Visual search:** GPT-4o Vision image analysis with 3-tier catalog search (POST /{baseSiteId}/agent/visual-search)
-- **Solr configuration:** `thinkshopIndex` with indexed properties, price range facets, sort definitions
+## Documentation convention
 
-See `core-customize/hybris/bin/custom/coremcp/docs/` for architecture, endpoints, and protocol documentation.
+Each feature flow gets a directory under `docs/` with `context.md`, `components.md`, `diagram.md`. Read the flow before working on it; create it before adding a feature — docs before code.
 
-## Documentation Convention
+## JDK 21 platform (this tree)
 
-Each feature flow has a dedicated directory with three files:
+This is the **2211-jdk21** line of the project: Java 21, Spring 6, Tomcat 10.1, Jakarta EE 10. `mcp/legacy/` holds the Java 17 / 2211 line.
 
-| File | Purpose |
-|------|---------|
-| `context.md` | What the flow does, when it's used, key decisions |
-| `components.md` | The files that implement it and what each one does |
-| `diagram.md` | Mermaid diagrams with descriptive context |
-
-**Before working on a feature**, read its flow directory. **When adding a new feature**, create the flow directory first — docs before code.
-
-## Access Points
-
-| URL | Purpose | Credentials |
-|-----|---------|-------------|
-| http://localhost:9001/hac | Admin Console | admin / nimda |
-| http://localhost:9001/backoffice | Backoffice Admin UI | admin / nimda |
-| http://localhost:9001/occ/v2/ | OCC REST API | OAuth token |
-| http://localhost:9001/occ/v2/swagger-ui.html | Swagger API Docs | — |
+- **JDK:** Java 21 (`JAVA_HOME` must point at a 21 JDK; there is no checked-in `gradle.properties` pinning one).
+- **Platform zip:** `core-customize/dependencies/hybris-commerce-suite-<commerceSuiteVersion>.zip`, matching `manifest.json` (`2211-jdk21.9`). The Integration Extension Pack is intentionally off until a 2211-jdk21-matched pack ships (see `build.gradle`).
+- **Code rules:** `jakarta.*` not `javax.*` for servlet/annotation imports; no `@Required` (removed in Spring 6). OAuth is Spring Authorization Server: password grant via `com.coremcp.oauth.PasswordGrantAuthenticationConverter`; OAuth clients need `public`/`requireProofKey`/redirect URIs (see `sampledatamcp/.../essentialdata-00-infrastructure.impex`).
+- **Tests:** `./scripts/junit-tenant-init.sh` once (and after `*-items.xml` changes), then `./scripts/test-unit.sh [ext]` / `./scripts/test-integration.sh [ext]`.
+- **Migration record:** `migration-docs/` and `docs/jdk21-migration-process.md`.

@@ -34,6 +34,10 @@ core-customize/.gradle/
 # Claude Code local settings
 .claude/settings.local.json
 
+# Local HAC credentials
+hac.env
+!hac.env.example
+
 # IDE
 .idea/
 *.iml
@@ -47,3 +51,15 @@ core-customize/.gradle/
 # OS
 .DS_Store
 Thumbs.db
+
+# QRSPI per-ticket working artifacts — only the shared build-adapter config is tracked
+working-docs/*
+!working-docs/config.json
+!working-docs/findings/
+!working-docs/findings/**
+# QRSPI kit — local tool copy, not part of the project
+/qrspi-kit/
+# Kit build outputs and local archives — regenerated, never tracked
+/qrspi-kit.zip
+/backend-skills-kit.zip
+/archive_2026-08-19/

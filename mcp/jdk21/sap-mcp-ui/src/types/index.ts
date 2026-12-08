@@ -30,6 +30,7 @@ export interface CartItem {
   price: number;
   entryNumber?: number;
   product?: Product;
+  discountValue?: number;
 }
 
 // ============================================
@@ -44,6 +45,7 @@ export interface OrderItem {
   imageUrl?: string;
   quantity: number;
   price: number;
+  discountValue?: number;
 }
 
 export interface Order {
@@ -138,6 +140,8 @@ export interface AppliedVoucher {
 export interface AppliedPromotion {
   description: string;
   promotionCode?: string;
+  promotionType?: string;
+  consumedEntries?: number[];
 }
 
 // ============================================
@@ -198,3 +202,27 @@ export interface VisualSearchResult {
   products: VisualSearchMatch[];
   mappedProducts: MappedVisualSearchMatch[];
 }
+
+// ============================================
+// Knowledge Base Types
+// ============================================
+// Public KB content served over /info/* (no auth). Consumed by the Help
+// center and footer/about pages. `category` is a plain string to stay
+// tolerant of new backend categories (e.g. loyalty content).
+export interface KnowledgeEntry {
+  uid: string;
+  category: string;
+  title: string;
+  summary: string;
+  body: string;
+  tags: string[];
+  priority: number;
+  imageUrl?: string;
+}
+
+export interface KnowledgeSearchResult {
+  results: KnowledgeEntry[];
+  count: number;
+}
+
+export * from './Knowledge';

@@ -62,6 +62,26 @@ ThinkShop-UI/
 └── .claude/skills/    # Claude Code skills for SAP Commerce
 ```
 
+## Skills & Workflow
+
+| Skill (`.claude/skills/`) | Use it for |
+|---|---|
+| `react-ecommerce` | Code review against this repo's conventions |
+| `qrspi` | Structured ticket workflow — `/cq:go <TICKET> [tier]` (trivial/simple/full/comprehensive). Stack-neutral; this project's specifics live in `working-docs/config.json` |
+
+QRSPI verification verbs + research layers resolve from `working-docs/config.json`
+(committed, along with `working-docs/findings/`; the rest of `working-docs/` is gitignored
+per-ticket scratch). This project has **real Playwright e2e** (`tests/*.spec.ts`), so
+`E2E_TEST` (`npx playwright test`) is a live checkpoint verb — there's no unit runner, so
+the gate is TYPECHECK + LINT + BUILD + e2e. The skill learns across tickets via
+`working-docs/findings/` (stage 1 loads matching findings; stage 7 captures + proposes
+promotion).
+
+`.claude/skills/qrspi/` and `.claude/commands/cq/` are **installed** by the QRSPI kit
+(`qrspi-kit/install.sh react-storefront`, or `install.ps1` on Windows) and replaced wholesale
+on update — never hand-edit a stage there; edit `qrspi-kit/skills/qrspi/commands/` and
+re-install. `.installed-from` records the profile and kit version behind this copy.
+
 ## Documentation Convention
 
 Each feature flow has a dedicated directory in `docs/` with three files:
@@ -114,6 +134,21 @@ Organize classes in this order: **layout -> spacing -> sizing -> colors -> effec
 - Return typed responses
 - API calls target SAP Commerce OCC endpoints (see `docs/endpoint-mapping.md`)
 
+### Smoke-testing API methods in the dev console
+
+`api` is an ES module export, not a global — a bare `api.x()` in the browser console
+throws `ReferenceError: api is not defined`. With `npm run dev` running, pull the module
+in first:
+
+```js
+const { api } = await import('/src/services/api.ts');
+await api.searchProducts('shoe');
+```
+
+A red `404 (Not Found)` line in the console on a method that returns `null`/`[]` for
+missing data is the browser logging the network response — not a thrown error; the call
+still resolves.
+
 ## File Naming Conventions
 
 | Type | Convention | Example |
@@ -135,6 +170,17 @@ Organize classes in this order: **layout -> spacing -> sizing -> colors -> effec
 - **Types:** `VisualSearchResult`, `VisualSearchMatch`, `MappedVisualSearchMatch`, `VisualSearchAiDetail` in `src/types/index.ts`
 - **Display:** Uses same `ProductCard` component as normal search, with match type badge overlay
 - **Mobile:** Uses `capture="environment"` for native camera, 44px+ touch targets
+
+## Help Center
+
+- **Routes:** `/help` (`HelpCenter`, `src/pages/HelpCenter.tsx`) and `/help/:uid` (`HelpDetail`, `src/pages/HelpDetail.tsx`). Public — no auth required.
+- **API:** `api.searchKnowledge({ q?, category?, pageSize? })` returns `{ results, count }`; `api.getKnowledgeEntry(uid)` returns `KnowledgeEntry | null`. Both in `src/services/api.ts`. Public fetch (no `authFetch`), safe defaults on failure (empty result / null), never throw.
+- **Backend:** `GET ${OCC_BASE}/info/search` and `GET ${OCC_BASE}/info/{uid}` (coremcp). `pageSize` is server-clamped (default max 50); no offset/cursor.
+- **Types:** `KnowledgeEntry`, `KnowledgeSearchResult`, `KnowledgeCategory`, `KNOWLEDGE_CATEGORIES` const in `src/types/Knowledge.ts` (re-exported from `src/types/index.ts`). Categories: `policy, event, promo, guide, brand, howto, contact, loyalty`.
+- **URL state:** `/help` mirrors `Products.tsx` — `?q=` (300 ms debounce) + `?category=`, `setSearchParams(..., { replace: true })`, merge-then-mutate. Empty `q` is omitted so `/help` is canonical.
+- **Markdown:** Entry `body` rendered via shared `<Markdown>` (`src/components/Markdown.tsx`) — same component used by `Chat.tsx`. Plugins: `remarkGfm`, `rehypeExternalLinks` (links open in new tab). No sanitization (content is server-controlled).
+- **Not-found:** `/help/:uid` renders an inline not-found block per the `ProductDetail.tsx` pattern. No catch-all `<NotFound>` route.
+- **Spec:** `tests/help-center.spec.ts` covers index render, search-debounce → URL, category-chip toggle, click-through, and direct not-found navigation. Selectors: `getByRole` + `aria-label` (no `data-testid`).
 
 ## Don'ts
 

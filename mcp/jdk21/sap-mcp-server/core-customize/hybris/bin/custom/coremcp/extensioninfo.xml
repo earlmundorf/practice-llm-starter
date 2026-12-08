@@ -5,6 +5,9 @@
 
         <requires-extension name="commercewebservices"/>
         <requires-extension name="authorizationserver"/>
+        <requires-extension name="solrfacetsearch"/>
+        <requires-extension name="promotionengineservices"/>
+        <requires-extension name="couponservices"/>
 
         <coremodule generated="true" manager="com.coremcp.jalo.CoremcpManager" packageroot="com.coremcp"/>
 
